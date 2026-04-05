@@ -1,95 +1,82 @@
-# Personal AI Planning Agent
+# PAAI — Personal AI Planning Agent
 
-A Telegram bot that serves as a holistic personal planner — managing tasks across work, side projects, courses, and home life. Uses GPT to generate intelligent time-blocked plans based on your priorities, energy patterns, and calendar.
+A Telegram-based personal AI planning agent that manages tasks, calendar, and priorities across all domains of life — full-time work, a side project, a course, and home responsibilities. It generates intelligent, time-blocked daily and weekly plans by combining real-time data from Notion (tasks) and Outlook (calendar) with a deep understanding of the user's schedule patterns, energy levels, and priorities — all powered by GPT-5.1.
 
-## Stack
+The agent is not a simple to-do list or calendar app. It *reasons* about trade-offs: when a new meeting conflicts with a workout, it flags the conflict and offers options. When a side project hasn't received its protected time for a few days, it escalates. When Sunday is getting overloaded, it pushes back.
 
-- **Python 3.11** + **OpenAI API** (gpt-5.1-chat-latest)
-- **Telegram Bot** (python-telegram-bot v21)
-- **Notion** for task management
-- **Outlook ICS** for calendar (read-only)
-- **Railway** for hosting
+---
 
-## First-Time Setup
+## Demo
 
-### Step 1 — Get API Keys (~30 min)
+> 📹 **Video demo:** https://youtu.be/S4GQPylNmeQ
 
-1. **OpenAI**: [platform.openai.com](https://platform.openai.com) → API Keys → Create Key
-2. **Notion**: [notion.com/my-integrations](https://notion.com/my-integrations) → New integration → "Planning Agent" → copy token
-3. **Telegram Bot**: Open Telegram → message `@BotFather` → `/newbot` → follow steps → copy bot token
+---
 
-### Step 2 — Set Up Notion Database (~20 min)
+## Problem Statement
 
-1. Create a new page in Notion called "Task Database"
-2. Add a **Database — Full Page**
-3. Create these properties (case-sensitive):
+Managing 50-55 hours of weekly work across a full-time job, an ambitious side project, a course, and personal responsibilities requires constant re-planning. The typical workflow looks like:
 
-| Property | Type | Values |
-|----------|------|--------|
-| Name | Title | (task description) |
-| Category | Select | AB InBev, TravelAI, Home, TSAI, Admin |
-| Priority | Select | P1 — Must do soon, P2 — This week, P3 — Backlog |
-| Status | Select | Todo, In Progress, Done, Deferred |
-| Duration | Number | Estimated minutes (15, 30, 60, 90, 120, 180) |
-| Due Date | Date | Hard deadline (blank if none) |
-| Energy | Select | High, Medium, Low |
-| Notes | Rich Text | Context, links, sub-tasks |
-| Week | Date | Monday date of the planned week |
+- **Morning**: Check calendar, check Notion tasks, mentally build a plan, forget half of it by noon
+- **Mid-day**: A new meeting appears. The plan is now broken. No time to re-plan.
+- **Evening**: Realise the side project got zero time today. Again.
+- **Sunday**: No idea how the week went. No data. No reflection.
 
-4. Share the database with your integration: ⋯ → Connections → Add → "Planning Agent"
-5. Copy the database URL — the 32-char ID after the last `/` (before `?`) is your `NOTION_TASK_DB_ID`
+Existing tools (Notion, Google Calendar, Todoist) are *storage* — they hold tasks and events but don't *think* about them. There is no tool that:
 
-### Step 3 — Get Outlook ICS URL (~5 min)
+1. Knows that post-office hours (20:30–22:30) are low-energy and shouldn't get deep work
+2. Understands that Saturday has a fixed class at 11:00 and the workout needs to move earlier
+3. Tracks whether the 50–55 hour weekly target is on pace by Wednesday
+4. Automatically generates a time-blocked plan that accounts for all of the above
+5. Adjusts the plan in real-time when a new meeting drops in
 
-1. Open [Outlook Web](https://outlook.office.com) → Settings → View all Outlook settings
-2. Calendar → Shared Calendars
-3. Publish a calendar: select "Calendar", permission = "Can view all details"
-4. Copy the **ICS link**
+---
 
-### Step 4 — Configure Environment
+## Architecture
 
-```bash
-cp .env.example .env
-# Fill in all values in .env
+```
+┌─────────────────────────────────────────────────┐
+│  bot.py (main thread — async event loop)        │
+│  ├── 12 command handlers (/plan, /week, ...)    │
+│  ├── ConversationHandler (evening tracker)       │
+│  └── Free-text → intent detection → routing     │
+├─────────────────────────────────────────────────┤
+│  scheduler.py (daemon thread — sync)            │
+│  └── 5 automated routines via httpx             │
+├─────────────────────────────────────────────────┤
+│  agent.py — LLM orchestration (gpt-5.1)        │
+│  ├── prompts.py — 14 task-specific prompts      │
+│  ├── memory.py — memory.yaml R/W + tracker      │
+│  ├── notion_tasks.py — Notion CRUD              │
+│  └── calendar_reader.py — ICS parser            │
+└─────────────────────────────────────────────────┘
 ```
 
-### Step 5 — Get Your Telegram Chat ID (~5 min)
+## Tech Stack
 
-```bash
-pip install -r requirements.txt
-python bot.py
-```
+| Component | Choice |
+|-----------|--------|
+| Language | Python 3.11 |
+| LLM | gpt-5.1-chat-latest (single model for all calls) |
+| Interface | Telegram Bot (python-telegram-bot v21) |
+| Task DB | Notion API |
+| Calendar | Outlook ICS (read-only subscription URL) |
+| Memory | memory.yaml |
+| Scheduler | Python `schedule` library (daemon thread) |
+| Hosting | Railway |
 
-Open Telegram → find your bot → send `/start` → bot replies with your chat ID.
-Add it to `.env` as `TELEGRAM_CHAT_ID`. Restart the bot.
+---
 
-### Step 6 — Test Locally (~30 min)
+## Key Design Decisions
 
-```bash
-python bot.py
-```
+**Soft preferences, not hard rules.** The user's workout, meals, and rest windows are described in `memory.yaml` as typical patterns. The code never blocks these times — only ICS calendar events and fixed commitments (like a Saturday class) are hard-blocked. Everything else is reasoning fuel for the LLM.
 
-Test these commands in Telegram:
-- `/start` — verify chat ID
-- `/plan` — time-blocked schedule for today
-- `/week` — Mon-Sun plan
-- `/status` — remaining tasks
-- `/add Review TravelAI backlog TravelAI P1 60` — create task in Notion
-- `/done [task name]` — mark task done
-- Send free text: "my manager added a call at 11am" — verify conflict handling
+**Single memory file.** All personal context — schedule patterns, energy mapping, task categories, weekly targets, and accumulated learnings — lives in one YAML file that the agent reads at the start of every interaction. Transparent and fully editable.
 
-### Step 7 — Deploy to Railway (~20 min)
+**Context assembly pattern.** Every LLM call receives: `[CURRENT TIME] + [USER MEMORY] + [CALENDAR] + [TASKS]`. The agent always knows what day it is, what the user's preferences are, what meetings are scheduled, and what tasks are pending.
 
-1. Push code to GitHub (ensure `.env` and `memory.yaml` are in `.gitignore`)
-2. Go to [railway.app](https://railway.app) → New Project → Deploy from GitHub
-3. Add all `.env` variables in Railway Variables tab
-4. Set `TZ=Asia/Kolkata` in Railway variables
-5. Encode memory.yaml for Railway:
-   ```bash
-   python -c "import base64; print(base64.b64encode(open('memory.yaml','rb').read()).decode())"
-   ```
-6. Add the output as `MEMORY_YAML_B64` in Railway Variables
-7. Deploy and test via Telegram
+**Midnight-crossing schedule.** The productive day runs from 09:30 to 01:30 the next calendar day. All date/time logic handles this correctly.
+
+---
 
 ## Bot Commands
 
@@ -97,33 +84,138 @@ Test these commands in Telegram:
 |---------|-------------|
 | `/plan` | Today's time-blocked schedule |
 | `/tomorrow` | Tomorrow's plan |
-| `/week` | Mon-Sun weekly plan |
-| `/status` | What's done, what's left |
-| `/done [task]` | Mark a task as done |
-| `/add [details]` | Add a new task |
+| `/week` | Mon–Sun weekly plan |
+| `/status` | What's done, what's left, what to do next |
+| `/done [task]` | Mark a task as done in Notion |
+| `/add [details]` | Add a new task to Notion |
 | `/defer [task]` | Defer a task |
-| `/reschedule [desc]` | Reshuffle today's plan |
-| `/recap` | Start evening tracker (hours + workout) |
-| `/memory` | View current memory |
-| `/backup` | Export memory.yaml as base64 |
+| `/reschedule [desc]` | Reshuffle today's plan around a new constraint |
+| `/recap` | Log today's hours and workout (weekly tracker) |
+| `/memory` | View current memory.yaml |
+| `/backup` | Export memory.yaml as base64 (for Railway persistence) |
 | `/help` | List all commands |
 
-Free-text messages are automatically classified and routed to the right handler.
+Free-text messages are automatically classified by intent and routed to the right handler.
 
-## Automated Schedules (IST)
+---
+
+## Automated Schedule (IST)
 
 | Time | Routine |
 |------|---------|
 | Daily 10:00 | Morning briefing |
 | Daily 22:30 | Evening recap + tracker prompt |
-| Sunday 10:00 | Weekly review |
-| Sunday 19:00 | Weekly plan for next week |
-| Monday 09:30 | Tracker reset |
+| Sunday 10:00 | Weekly review (reads last week's tracker) |
+| Sunday 19:00 | Weekly plan for the coming week |
+| Monday 09:30 | Weekly tracker reset |
 
-## Keeping Memory in Sync on Railway
+---
 
-Railway doesn't persist files across redeploys. After significant memory updates:
-1. Send `/backup` in Telegram
-2. Copy the base64 string
-3. Update `MEMORY_YAML_B64` in Railway Variables
-4. Redeploy
+## Enhancements Roadmap
+
+### Phase 1 — Clean Up the Foundation
+
+- Audit all Notion tasks: fill in missing durations, energy levels, and notes
+- Remove stale tasks cluttering the planning context
+- Break large tasks into concrete sub-tasks
+- Update `memory.yaml` after real usage to reflect actual patterns rather than assumptions
+
+### Phase 2 — Prompt Iteration
+
+- Review generated plans and identify recurring weaknesses (wrong energy slot, TravelAI squeezed, etc.)
+- Add few-shot examples to planning prompts: "here's what a good Monday looks like"
+- Tune the reschedule prompt for cascading changes
+- Trim context per task type — don't dump the full task backlog into every call
+
+### Phase 3 — Deep Personalisation *(the main goal)*
+
+**Project context awareness.** Add structured project briefs to `memory.yaml`:
+- Current sprint, key tasks, blockers, next milestone, recent progress
+- Agent can then say: "The auth integration is blocking everything else in TravelAI — suggest focusing there tonight."
+- Weekly plans become milestone-aware: "Demo in 10 days. At current pace you need 2 hrs/day. You're averaging 1.5."
+
+**Pattern learning from usage.**
+- Track which tasks get deferred repeatedly → surface: "You've deferred this 4 times. Drop it or schedule it specifically?"
+- Learn energy mapping from actual behaviour, not just stated preferences
+- Track plan adherence and adapt slot recommendations accordingly
+
+**Proactive intelligence.**
+- Deadline awareness: "TSAI assignment due Saturday. Zero hours logged this week. Suggesting a 2-hour block Thursday."
+- Workload alerts: "You're at 42 hours by Thursday — on pace for 58+. Consider cutting Saturday."
+- Context-aware rescheduling: understands that moving the TravelAI block costs more than moving a P3 admin task
+
+**Memory evolution.**
+- Agent proposes memory updates based on *observed* patterns, not just explicit user requests
+- Accumulates a "planning playbook" in learnings: rules it has discovered that improve plan quality
+
+### Phase 4 — Future Features
+
+- Voice input via Telegram voice messages → transcribe → process as free-text
+- Multi-week planning for projects with milestones
+- Auto-fill tracker from a time-tracking integration (Toggl, RescueTime)
+- Smart ping notifications: "You have a meeting in 15 minutes — current task should wrap up"
+
+---
+
+## Setup
+
+### Prerequisites
+
+- Python 3.11+
+- OpenAI API key
+- Telegram Bot token (via @BotFather)
+- Notion integration token + task database ID
+- Outlook ICS calendar subscription URL
+
+### Environment Variables
+
+Copy `.env.example` to `.env` and fill in all values:
+
+```
+OPENAI_API_KEY=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+NOTION_TOKEN=
+NOTION_TASK_DB_ID=
+OUTLOOK_ICS_URL=
+MEMORY_YAML_B64=       # for Railway deployment
+TZ=Asia/Kolkata
+```
+
+### Notion Database Schema
+
+Create a Notion database with these properties:
+
+| Property | Type | Values |
+|----------|------|--------|
+| Name | Title | |
+| Category | Select | AB InBev, TravelAI, Home, TSAI, Admin |
+| Priority | Select | P1 — Must do soon, P2 — This week, P3 — Backlog |
+| Status | Select | Todo, In Progress, Done, Deferred |
+| Duration | Number | Minutes (15, 30, 60, 90, 120, 180) |
+| Due Date | Date | |
+| Energy | Select | High, Medium, Low |
+| Notes | Rich Text | |
+| Week | Date | Monday of planned week |
+
+### Run Locally
+
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+python bot.py
+```
+
+### Deploy to Railway
+
+1. Push to GitHub (ensure `.env` and `memory.yaml` are gitignored)
+2. New project on Railway → deploy from GitHub repo
+3. Add all env variables in Railway Variables tab, including `TZ=Asia/Kolkata`
+4. Encode `memory.yaml` for persistence:
+   ```bash
+   python -c "import base64; print(base64.b64encode(open('memory.yaml','rb').read()).decode())"
+   ```
+5. Add output as `MEMORY_YAML_B64` in Railway Variables → deploy
+
+After any significant memory update, run `/backup` in Telegram and update `MEMORY_YAML_B64` in Railway.
